@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SERPENT.IO</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/phaser/3.60.0/phaser.min.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@400;700;900&display=swap');
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a0f;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    overflow: hidden;
+    font-family: 'Share Tech Mono', monospace;
+  }
+  #game-wrapper {
+    position: relative;
+  }
+  #game-title {
+    font-family: 'Orbitron', sans-serif;
+    font-weight: 900;
+    font-size: 28px;
+    letter-spacing: 12px;
+    color: #00ff9d;
+    text-align: center;
+    margin-bottom: 10px;
+    text-shadow: 0 0 20px #00ff9d88, 0 0 60px #00ff9d44;
+  }
+  #hud {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    padding: 6px 12px;
+    background: #0d0d15;
+    border: 1px solid #00ff9d33;
+    border-bottom: none;
+    margin-bottom: 0;
+  }
+  .hud-item {
+    font-size: 12px;
+    color: #00ff9d99;
+    letter-spacing: 2px;
+  }
+  .hud-value {
+    font-size: 18px;
+    color: #00ff9d;
+    font-weight: bold;
+    text-shadow: 0 0 10px #00ff9d;
+  }
+  #phaser-container canvas {
+    display: block;
+    border: 1px solid #00ff9d33;
+    box-shadow: 0 0 40px #00ff9d22, inset 0 0 80px #00000088;
+  }
+  #controls {
+    display: flex;
+    gap: 30px;
+    margin-top: 10px;
+    font-size: 11px;
+    color: #ffffff33;
+    letter-spacing: 2px;
+  }
+</style>
+</head>
+<body>
+<div id="game-wrapper">
+  <div id="game-title">SERPENT.IO</div>
+  <div id="hud">
+    <div class="hud-item">SCORE <br><span class="hud-value" id="score-display">0</span></div>
+    <div class="hud-item" style="text-align:center;">LENGTH <br><span class="hud-value" id="length-display">1</span></div>
+    <div class="hud-item" style="text-align:right;">SNAKES <br><span class="hud-value" id="snakes-display">3</span></div>
+  </div>
+  <div id="phaser-container"></div>
+  <div id="controls">
+    <span>WASD / ARROWS — MOVE</span>
+    <span>R — RESTART</span>
+  </div>
+</div>
+
+<script>
+const GRID = 20;
+const COLS = 35;
+const ROWS = 28;
+const W = COLS * GRID;
+const H = ROWS * GRID;
+
+const DIRS = {
+  UP:    { x: 0,  y: -1 },
+  DOWN:  { x: 0,  y:  1 },
+  LEFT:  { x: -1, y:  0 },
+  RIGHT: { x: 1,  y:  0 }
+};
+
+const SNAKE_COLORS = [
+  { head: 0x00ff9d, body: 0x00cc7a, glow: '#00ff9d' },
+  { head: 0xff4466, body: 0xcc2244, glow: '#ff4466' },
+  { head: 0xffaa00, body: 0xcc8800, glow: '#ffaa00' },
+  { head: 0x44aaff, body: 0x2288cc, glow: '#44aaff' },
+  { head: 0xff66ff, body: 0xcc44cc, glow: '#ff66ff' },
+];
+
+class GameScene extends Phaser.Scene {
+  constructor() { super({ key: 'GameScene' }); }
+
+  create() {
+    this.score = 0;
+    this.gameOver = false;
+    this.tickRate = 120;
+    this.lastTick = 0;
+    this.foods = [];
+    this.particles = [];
+    this.playerSnake = null;
+    this.aiSnakes = [];
+    this.snakeGraphics = [];
+    this.foodGraphics = [];
+    this.particlePool = [];
+
+    // Background grid
+    this.bgGraphics = this.add.graphics();
+    this.drawGrid();
+
+    // Main game graphics
+    this.gfx = this.add.graphics();
+
+    // Particle graphics
+    this.pgfx = this.add.graphics();
+
+    // Overlay for game over
+    this.overlayGfx = this.add.graphics();
+
+    // Initialize player snake
+    this.playerSnake = this.createSnake(
+      Math.floor(COLS / 2), Math.floor(ROWS / 2),
+      'RIGHT', 0, true
+    );
+
+    // Initialize AI snakes
+    for (let i = 0; i < 3; i++) {
+      let x, y;
+      do {
+        x = Phaser.Math.Between(2, COLS - 3);
+        y = Phaser.Math.Between(2, ROWS - 3);
+      } while (this.isCellOccupied(x, y));
+      const dirs = ['UP','DOWN','LEFT','RIGHT'];
+      this.aiSnakes.push(this.createSnake(x, y, dirs[i % 4], i + 1, false));
+    }
+
+    // Spawn initial food
+    for (let i = 0; i < 8; i++) this.spawnFood();
+
+    // Input
+    this.cursors = this.input.keyboard.createCursorKeys();
+    this.wasd = this.input.keyboard.addKeys({
+      up: Phaser.Input.Keyboard.KeyCodes.W,
+      down: Phaser.Input.Keyboard.KeyCodes.S,
+      left: Phaser.Input.Keyboard.KeyCodes.A,
+      right: Phaser.Input.Keyboard.KeyCodes.D,
+    });
+    this.rKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.R);
+
+    // Game over text (hidden)
+    this.goText = this.add.text(W / 2, H / 2 - 30, 'GAME OVER', {
+      fontFamily: 'Orbitron',
+      fontSize: '42px',
+      fontStyle: 'bold',
+      color: '#ff4466',
+      stroke: '#000000',
+      strokeThickness: 4,
+    }).setOrigin(0.5).setAlpha(0).setDepth(10);
+
+    this.restartText = this.add.text(W / 2, H / 2 + 20, 'PRESS R TO RESTART', {
+      fontFamily: 'Share Tech Mono',
+      fontSize: '16px',
+      color: '#ffffff88',
+      letterSpacing: 4,
+    }).setOrigin(0.5).setAlpha(0).setDepth(10);
+
+    this.finalScore = this.add.text(W / 2, H / 2 + 60, '', {
+      fontFamily: 'Orbitron',
+      fontSize: '20px',
+      color: '#00ff9d',
+    }).setOrigin(0.5).setAlpha(0).setDepth(10);
+  }
+
+  createSnake(x, y, dir, colorIdx, isPlayer) {
+    return {
+      body: [{ x, y }],
+      dir: dir,
+      nextDir: dir,
+      colorIdx: colorIdx % SNAKE_COLORS.length,
+      isPlayer,
+      growing: 0,
+      alive: true,
+      aiTimer: 0,
+    };
+  }
+
+  isCellOccupied(x, y, excludeSnake) {
+    const allSnakes = [this.playerSnake, ...this.aiSnakes];
+    for (const s of allSnakes) {
+      if (s === excludeSnake || !s.alive) continue;
+      for (const seg of s.body) {
+        if (seg.x === x && seg.y === y) return true;
+      }
+    }
+    for (const f of this.foods) {
+      if (f.x === x && f.y === y) return true;
+    }
+    return false;
+  }
+
+  spawnFood() {
+    // Only cap regular food — corpse food is unlimited
+    const regularCount = this.foods.filter(f => f.type !== 'corpse').length;
+    if (regularCount >= 12) return;
+    let attempts = 0;
+    let x, y;
+    do {
+      x = Phaser.Math.Between(1, COLS - 2);
+      y = Phaser.Math.Between(1, ROWS - 2);
+      attempts++;
+    } while (this.isCellOccupied(x, y) && attempts < 50);
+    if (attempts < 50) {
+      const types = ['normal','super','poison'];
+      const weights = [0.7, 0.2, 0.1];
+      const rand = Math.random();
+      let type = 'normal';
+      if (rand > 0.9) type = 'poison';
+      else if (rand > 0.7) type = 'super';
+      this.foods.push({ x, y, type, pulse: 0 });
+    }
+  }
+
+  getAIDirection(snake) {
+    const head = snake.body[0];
+    const opposites = { UP: 'DOWN', DOWN: 'UP', LEFT: 'RIGHT', RIGHT: 'LEFT' };
+    const opp = opposites[snake.dir];
+
+    // Find nearest food — corpse food is highest priority
+    let nearestFood = null;
+    let nearestDist = Infinity;
+    let bestScore = -1;
+    for (const f of this.foods) {
+      if (f.type === 'poison') continue;
+      const d = Math.abs(f.x - head.x) + Math.abs(f.y - head.y);
+      // Weight: corpse food is very attractive, super next, normal last
+      const priority = f.type === 'corpse' ? f.value * 3 : f.type === 'super' ? 2 : 1;
+      const score = priority / (d + 1);
+      if (score > bestScore) { bestScore = score; nearestFood = f; nearestDist = d; }
+    }
+
+    const allDirs = ['UP','DOWN','LEFT','RIGHT'];
+    const safeDirs = [];
+    for (const d of allDirs) {
+      if (d === opp) continue;
+      const nx = head.x + DIRS[d].x;
+      const ny = head.y + DIRS[d].y;
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+      // Check collisions
+      let safe = true;
+      const allSnakes = [this.playerSnake, ...this.aiSnakes];
+      for (const s of allSnakes) {
+        if (!s.alive) continue;
+        for (let i = 0; i < s.body.length - 1; i++) {
+          if (s.body[i].x === nx && s.body[i].y === ny) { safe = false; break; }
+        }
+        if (!safe) break;
+      }
+      if (safe) safeDirs.push(d);
+    }
+
+    if (safeDirs.length === 0) return snake.dir;
+
+    // Move toward food if possible
+    if (nearestFood) {
+      const dx = nearestFood.x - head.x;
+      const dy = nearestFood.y - head.y;
+      const preferred = [];
+      if (dx > 0 && safeDirs.includes('RIGHT')) preferred.push('RIGHT');
+      if (dx < 0 && safeDirs.includes('LEFT')) preferred.push('LEFT');
+      if (dy > 0 && safeDirs.includes('DOWN')) preferred.push('DOWN');
+      if (dy < 0 && safeDirs.includes('UP')) preferred.push('UP');
+      if (preferred.length > 0) return preferred[Math.floor(Math.random() * preferred.length)];
+    }
+
+    return safeDirs[Math.floor(Math.random() * safeDirs.length)];
+  }
+
+  moveSnake(snake) {
+    if (!snake.alive) return;
+    snake.dir = snake.nextDir;
+    const head = snake.body[0];
+    const newHead = {
+      x: head.x + DIRS[snake.dir].x,
+      y: head.y + DIRS[snake.dir].y,
+    };
+
+    // Wall collision — bounce: pick a random valid perpendicular turn
+    if (newHead.x < 0 || newHead.x >= COLS || newHead.y < 0 || newHead.y >= ROWS) {
+      const turnMap = {
+        UP:    ['LEFT', 'RIGHT'],
+        DOWN:  ['RIGHT', 'LEFT'],
+        LEFT:  ['DOWN', 'UP'],
+        RIGHT: ['UP', 'DOWN'],
+      };
+      const options = turnMap[snake.dir];
+      // Shuffle randomly
+      const turns = Math.random() < 0.5 ? options : [options[1], options[0]];
+      let turned = false;
+      for (const t of turns) {
+        const tx = head.x + DIRS[t].x;
+        const ty = head.y + DIRS[t].y;
+        if (tx >= 0 && tx < COLS && ty >= 0 && ty < ROWS) {
+          snake.dir = t;
+          snake.nextDir = t;
+          newHead.x = tx;
+          newHead.y = ty;
+          turned = true;
+          // Flash the border as visual feedback
+          if (snake.isPlayer) this.cameras.main.flash(80, 255, 165, 0, true);
+          break;
+        }
+      }
+      // Cornered with no valid turn — stay in place this tick
+      if (!turned) return;
+    }
+
+    // Self collision
+    for (let i = 1; i < snake.body.length; i++) {
+      if (snake.body[i].x === newHead.x && snake.body[i].y === newHead.y) {
+        this.killSnake(snake);
+        return;
+      }
+    }
+
+    // Other snake collision
+    const allSnakes = [this.playerSnake, ...this.aiSnakes];
+    for (const other of allSnakes) {
+      if (other === snake || !other.alive) continue;
+      for (let i = 0; i < other.body.length; i++) {
+        if (other.body[i].x === newHead.x && other.body[i].y === newHead.y) {
+          this.killSnake(snake);
+          // If player hits AI or AI hits player head-to-head, both die
+          if (i === 0 && snake.isPlayer) this.killSnake(other);
+          return;
+        }
+      }
+    }
+
+    snake.body.unshift(newHead);
+
+    // Check food
+    let ate = false;
+    for (let i = this.foods.length - 1; i >= 0; i--) {
+      const f = this.foods[i];
+      if (f.x === newHead.x && f.y === newHead.y) {
+        this.spawnEatParticles(newHead.x * GRID + GRID / 2, newHead.y * GRID + GRID / 2, f.type);
+        if (f.type === 'poison') {
+          // shrink
+          if (snake.body.length > 3) snake.body.splice(-2, 2);
+          if (snake.isPlayer) {
+            this.score = Math.max(0, this.score - 5);
+            this.cameras.main.shake(150, 0.01);
+          }
+        } else if (f.type === 'corpse') {
+          snake.growing += f.value;
+          if (snake.isPlayer) {
+            this.score += f.value * 3;
+            this.updateHUD();
+          }
+          const r = (f.color >> 16) & 0xff;
+          const g = (f.color >> 8)  & 0xff;
+          const b =  f.color        & 0xff;
+          if (snake.isPlayer) this.cameras.main.flash(60, r, g, b, true);
+        } else {
+          const grow = f.type === 'super' ? 4 : 2;
+          snake.growing += grow;
+          if (snake.isPlayer) {
+            this.score += f.type === 'super' ? 15 : 5;
+            this.updateHUD();
+          }
+        }
+        this.foods.splice(i, 1);
+        this.spawnFood();
+        ate = true;
+        break;
+      }
+    }
+
+    if (!ate) {
+      if (snake.growing > 0) {
+        snake.growing--;
+      } else {
+        snake.body.pop();
+      }
+    }
+  }
+
+  killSnake(snake) {
+    if (!snake.alive) return;
+    snake.alive = false;
+
+    const deadColor = SNAKE_COLORS[snake.colorIdx].head;
+
+    // Burst every segment into a corpse food pellet
+    // Spread them slightly so clustered segments don't all stack
+    const placed = new Set();
+    for (let i = 0; i < snake.body.length; i++) {
+      const seg = snake.body[i];
+      const px = seg.x * GRID + GRID / 2;
+      const py = seg.y * GRID + GRID / 2;
+
+      // Big death particle burst
+      this.spawnDeathParticles(px, py, deadColor);
+
+      // Find a nearby free cell to drop the pellet
+      const candidates = [
+        { x: seg.x, y: seg.y },
+        { x: seg.x + 1, y: seg.y },
+        { x: seg.x - 1, y: seg.y },
+        { x: seg.x, y: seg.y + 1 },
+        { x: seg.x, y: seg.y - 1 },
+      ];
+      for (const c of candidates) {
+        const key = `${c.x},${c.y}`;
+        if (
+          c.x >= 0 && c.x < COLS && c.y >= 0 && c.y < ROWS &&
+          !placed.has(key) &&
+          !this.foods.some(f => f.x === c.x && f.y === c.y)
+        ) {
+          placed.add(key);
+          // Pellet value: larger snake = each pellet worth more
+          const value = Math.max(1, Math.ceil(snake.body.length / 8));
+          this.foods.push({
+            x: c.x, y: c.y,
+            type: 'corpse',
+            color: deadColor,
+            value,
+            pulse: Math.random() * Math.PI * 2, // random phase
+          });
+          break;
+        }
+      }
+    }
+
+    // Camera flash in the dead snake's color
+    const r = (deadColor >> 16) & 0xff;
+    const g = (deadColor >> 8)  & 0xff;
+    const b =  deadColor        & 0xff;
+    this.cameras.main.flash(200, r, g, b, true);
+
+    if (snake.isPlayer) {
+      this.triggerGameOver();
+    } else {
+      this.time.delayedCall(4000, () => {
+        let x, y;
+        let attempts = 0;
+        do {
+          x = Phaser.Math.Between(2, COLS - 3);
+          y = Phaser.Math.Between(2, ROWS - 3);
+          attempts++;
+        } while (this.isCellOccupied(x, y) && attempts < 100);
+        const dirs = ['UP','DOWN','LEFT','RIGHT'];
+        Object.assign(snake, this.createSnake(x, y, dirs[Math.floor(Math.random()*4)], snake.colorIdx, false));
+        this.updateHUD();
+      });
+    }
+    this.updateHUD();
+  }
+
+  triggerGameOver() {
+    this.gameOver = true;
+    this.cameras.main.shake(500, 0.025);
+    this.time.delayedCall(400, () => {
+      this.overlayGfx.fillStyle(0x000000, 0.7);
+      this.overlayGfx.fillRect(0, 0, W, H);
+      this.goText.setAlpha(1);
+      this.restartText.setAlpha(1);
+      this.finalScore.setText(`FINAL SCORE: ${this.score}`).setAlpha(1);
+    });
+  }
+
+  spawnEatParticles(px, py, type) {
+    const color = type === 'poison' ? 0x44ff44 : type === 'super' ? 0xffaa00 : 0x00ff9d;
+    for (let i = 0; i < 8; i++) {
+      this.particlePool.push({
+        x: px, y: py,
+        vx: (Math.random() - 0.5) * 4,
+        vy: (Math.random() - 0.5) * 4,
+        life: 1, decay: 0.05 + Math.random() * 0.05,
+        size: 3 + Math.random() * 3,
+        color,
+      });
+    }
+  }
+
+  spawnDeathParticles(px, py, color) {
+    for (let i = 0; i < 4; i++) {
+      this.particlePool.push({
+        x: px, y: py,
+        vx: (Math.random() - 0.5) * 6,
+        vy: (Math.random() - 0.5) * 6,
+        life: 1, decay: 0.04 + Math.random() * 0.04,
+        size: 2 + Math.random() * 4,
+        color,
+      });
+    }
+  }
+
+  updateHUD() {
+    document.getElementById('score-display').textContent = this.score;
+    document.getElementById('length-display').textContent = this.playerSnake.alive ? this.playerSnake.body.length : 0;
+    const alive = this.aiSnakes.filter(s => s.alive).length;
+    document.getElementById('snakes-display').textContent = alive;
+  }
+
+  drawGrid() {
+    this.bgGraphics.clear();
+    this.bgGraphics.lineStyle(1, 0x00ff9d, 0.04);
+    for (let x = 0; x <= COLS; x++) {
+      this.bgGraphics.moveTo(x * GRID, 0);
+      this.bgGraphics.lineTo(x * GRID, H);
+    }
+    for (let y = 0; y <= ROWS; y++) {
+      this.bgGraphics.moveTo(0, y * GRID);
+      this.bgGraphics.lineTo(W, y * GRID);
+    }
+    this.bgGraphics.strokePath();
+    // Border
+    this.bgGraphics.lineStyle(2, 0x00ff9d, 0.3);
+    this.bgGraphics.strokeRect(0, 0, W, H);
+  }
+
+  drawSnakes() {
+    const allSnakes = [this.playerSnake, ...this.aiSnakes];
+    for (const snake of allSnakes) {
+      if (!snake.alive) continue;
+      const colors = SNAKE_COLORS[snake.colorIdx];
+      for (let i = snake.body.length - 1; i >= 0; i--) {
+        const seg = snake.body[i];
+        const isHead = i === 0;
+        const px = seg.x * GRID;
+        const py = seg.y * GRID;
+        const pad = isHead ? 1 : 2;
+        const alpha = isHead ? 1 : 0.85 - (i / snake.body.length) * 0.3;
+
+        this.gfx.fillStyle(isHead ? colors.head : colors.body, alpha);
+        this.gfx.fillRoundedRect(px + pad, py + pad, GRID - pad * 2, GRID - pad * 2, isHead ? 4 : 3);
+
+        if (isHead) {
+          // Eyes
+          this.gfx.fillStyle(0x000000, 1);
+          const eyeOffset = GRID * 0.25;
+          const eyeSize = 2.5;
+          const dir = DIRS[snake.dir];
+          const perpX = dir.y;
+          const perpY = -dir.x;
+          const cx = px + GRID / 2;
+          const cy = py + GRID / 2;
+          const fwdX = dir.x * GRID * 0.15;
+          const fwdY = dir.y * GRID * 0.15;
+          this.gfx.fillCircle(cx + perpX * eyeOffset + fwdX, cy + perpY * eyeOffset + fwdY, eyeSize);
+          this.gfx.fillCircle(cx - perpX * eyeOffset + fwdX, cy - perpY * eyeOffset + fwdY, eyeSize);
+          // Eye shine
+          this.gfx.fillStyle(0xffffff, 0.8);
+          this.gfx.fillCircle(cx + perpX * eyeOffset + fwdX + 1, cy + perpY * eyeOffset + fwdY - 1, 1);
+          this.gfx.fillCircle(cx - perpX * eyeOffset + fwdX + 1, cy - perpY * eyeOffset + fwdY - 1, 1);
+        }
+      }
+    }
+  }
+
+  drawFood() {
+    const t = this.time.now / 1000;
+    for (const f of this.foods) {
+      const px = f.x * GRID + GRID / 2;
+      const py = f.y * GRID + GRID / 2;
+      const pulse = Math.sin(t * 3 + f.x + f.y) * 0.15 + 0.85;
+
+      if (f.type === 'corpse') {
+        // Glowing orb in the dead snake's color, size scales with value
+        const size = Math.min(0.45, 0.22 + f.value * 0.04);
+        this.gfx.fillStyle(f.color, 0.25 * pulse);
+        this.gfx.fillCircle(px, py, GRID * (size + 0.12) * pulse);
+        this.gfx.fillStyle(f.color, 0.85);
+        this.gfx.fillCircle(px, py, GRID * size * pulse);
+        this.gfx.fillStyle(0xffffff, 0.5 * pulse);
+        this.gfx.fillCircle(px, py, GRID * size * 0.38);
+      } else if (f.type === 'poison') {
+        // Poison - green with X
+        this.gfx.fillStyle(0x44ff44, 0.9 * pulse);
+        this.gfx.fillCircle(px, py, GRID * 0.38 * pulse);
+        this.gfx.fillStyle(0x00aa00, 1);
+        this.gfx.fillCircle(px, py, GRID * 0.22);
+        // Skull-like dots
+        this.gfx.fillStyle(0x000000, 1);
+        this.gfx.fillCircle(px - 2.5, py - 1, 1.5);
+        this.gfx.fillCircle(px + 2.5, py - 1, 1.5);
+      } else if (f.type === 'super') {
+        // Super food - gold star shape
+        this.gfx.fillStyle(0xffaa00, 0.9 * pulse);
+        this.gfx.fillCircle(px, py, GRID * 0.42 * pulse);
+        this.gfx.fillStyle(0xffdd44, 1);
+        this.gfx.fillCircle(px, py, GRID * 0.26 * pulse);
+        this.gfx.fillStyle(0xffffff, 0.6);
+        this.gfx.fillCircle(px - 2, py - 2, 2);
+      } else {
+        // Normal food - bright dot
+        this.gfx.fillStyle(0x00ff9d, 0.3 * pulse);
+        this.gfx.fillCircle(px, py, GRID * 0.45 * pulse);
+        this.gfx.fillStyle(0x00ff9d, 1);
+        this.gfx.fillCircle(px, py, GRID * 0.28);
+        this.gfx.fillStyle(0xffffff, 0.5);
+        this.gfx.fillCircle(px - 2, py - 2, 2);
+      }
+    }
+  }
+
+  drawParticles() {
+    this.pgfx.clear();
+    for (let i = this.particlePool.length - 1; i >= 0; i--) {
+      const p = this.particlePool[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vx *= 0.92;
+      p.vy *= 0.92;
+      p.life -= p.decay;
+      if (p.life <= 0) { this.particlePool.splice(i, 1); continue; }
+      this.pgfx.fillStyle(p.color, p.life);
+      this.pgfx.fillCircle(p.x, p.y, p.size * p.life);
+    }
+  }
+
+  update(time, delta) {
+    if (this.rKey.isDown && this.gameOver) {
+      this.scene.restart();
+      return;
+    }
+    if (this.gameOver) {
+      this.drawParticles();
+      return;
+    }
+
+    // Input handling
+    const opposites = { UP: 'DOWN', DOWN: 'UP', LEFT: 'RIGHT', RIGHT: 'LEFT' };
+    if (this.playerSnake.alive) {
+      if ((this.cursors.up.isDown || this.wasd.up.isDown) && this.playerSnake.dir !== 'DOWN')
+        this.playerSnake.nextDir = 'UP';
+      else if ((this.cursors.down.isDown || this.wasd.down.isDown) && this.playerSnake.dir !== 'UP')
+        this.playerSnake.nextDir = 'DOWN';
+      else if ((this.cursors.left.isDown || this.wasd.left.isDown) && this.playerSnake.dir !== 'RIGHT')
+        this.playerSnake.nextDir = 'LEFT';
+      else if ((this.cursors.right.isDown || this.wasd.right.isDown) && this.playerSnake.dir !== 'LEFT')
+        this.playerSnake.nextDir = 'RIGHT';
+    }
+
+    // Tick
+    if (time - this.lastTick > this.tickRate) {
+      this.lastTick = time;
+
+      // AI decision
+      for (const ai of this.aiSnakes) {
+        if (!ai.alive) continue;
+        ai.aiTimer++;
+        if (ai.aiTimer >= 1) {
+          ai.nextDir = this.getAIDirection(ai);
+          ai.aiTimer = 0;
+        }
+      }
+
+      // Move all snakes
+      this.moveSnake(this.playerSnake);
+      for (const ai of this.aiSnakes) this.moveSnake(ai);
+
+      // Speed up as score increases
+      this.tickRate = Math.max(70, 120 - Math.floor(this.score / 20) * 5);
+      this.updateHUD();
+    }
+
+    // Draw
+    this.gfx.clear();
+    this.drawSnakes();
+    this.drawFood();
+    this.drawParticles();
+  }
+}
+
+const config = {
+  type: Phaser.AUTO,
+  width: W,
+  height: H,
+  backgroundColor: '#0a0a0f',
+  parent: 'phaser-container',
+  scene: GameScene,
+  render: { antialias: true, pixelArt: false },
+};
+
+const game = new Phaser.Game(config);
+</script>
+</body>
+</html>
